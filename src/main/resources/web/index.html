@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Quản lý bán hàng và công nợ</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <aside>
+      <div class="brand"><span aria-hidden="true">▦</span><div>Sổ bán hàng<small>QUẢN LÝ NỘI BỘ</small></div></div>
+      <nav id="nav" aria-label="Chức năng"></nav>
+      <div class="sidefoot"><span>●</span> Oracle · Localhost</div>
+    </aside>
+    <div class="workspace">
+      <header>
+        <div id="crumb"></div>
+        <div class="toolbar">
+          <label>Vai trò demo<select id="role" aria-label="Vai trò demo"></select></label>
+          <button type="button" id="refresh">Làm mới</button>
+        </div>
+      </header>
+      <main id="main"></main>
+    </div>
+  </div>
+  <dialog id="modal"></dialog>
+  <div id="toast" role="status"></div>
+</body>
+</html>
