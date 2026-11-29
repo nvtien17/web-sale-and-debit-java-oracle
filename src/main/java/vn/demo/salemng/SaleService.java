@@ -2,12 +2,19 @@ package vn.demo.salemng;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.SQLException;
 import java.util.*;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static vn.demo.salemng.Queries.*;
@@ -18,10 +25,58 @@ final class SaleService {
     private static final int MAX_FILE = 1_048_576;
     private static final Pattern SERIAL = Pattern.compile("[A-Za-z0-9-]{1,60}");
 
+    private static final Pattern SERIAL_TAIL = Pattern.compile("^(.*?)(\\d+)$");
+    private static final Pattern SAFE_FILE = Pattern.compile("[A-Za-z0-9._-]{1,255}");
+
+    /** Thư mục lưu chứng từ trên máy. Đổi bằng biến môi trường PROOF_DIR. */
+    static final Path PROOF_DIR = Path.of(Optional.ofNullable(System.getenv("PROOF_DIR"))
+            .filter(s -> !s.isBlank())
+            .orElseGet(() -> Path.of(System.getProperty("user.home"), "oracle-sale-proofs").toString()))
+            .toAbsolutePath().normalize();
+
+    static void initProofDir() throws IOException {
+        Files.createDirectories(PROOF_DIR);
+    }
+
     private final Jdbc db;
 
     SaleService(Jdbc db) {
         this.db = db;
+    }
+
+    private record Span(String from, String to, long quantity) {}
+
+    /** Gom các serial liên tiếp (cùng tiền tố, cùng độ dài phần số, số tăng dần 1) thành dải. */
+    private static List<Span> spans(Collection<String> serials) {
+        record Item(String serial, String prefix, String digits) {
+            BigInteger number() { return digits == null ? BigInteger.ZERO : new BigInteger(digits); }
+            int length() { return digits == null ? 0 : digits.length(); }
+        }
+        var items = new ArrayList<Item>();
+        for (String s : serials) {
+            Matcher m = SERIAL_TAIL.matcher(s);
+            items.add(m.matches() ? new Item(s, m.group(1), m.group(2)) : new Item(s, s, null));
+        }
+        items.sort(Comparator.comparing((Item i) -> i.prefix())
+                .thenComparingInt(Item::length).thenComparing(Item::number));
+        var result = new ArrayList<Span>();
+        Item start = null, prev = null;
+        long count = 0;
+        for (Item it : items) {
+            boolean next = prev != null && it.digits() != null && prev.digits() != null
+                    && it.prefix().equals(prev.prefix()) && it.length() == prev.length()
+                    && it.number().equals(prev.number().add(BigInteger.ONE));
+            if (next) {
+                prev = it;
+                count++;
+            } else {
+                if (start != null) result.add(new Span(start.serial(), prev.serial(), count));
+                start = prev = it;
+                count = 1;
+            }
+        }
+        if (start != null) result.add(new Span(start.serial(), prev.serial(), count));
+        return result;
     }
 
     record Staff(Map<String, Object> row) {
@@ -32,7 +87,7 @@ final class SaleService {
 
     private record Line(long product, long quantity, long price, List<String> serials) {}
     private record ClearLine(long debtId, long amount) {}
-    private record Proof(String filename, String mime, byte[] bytes) {}
+    private record Proof(String filename, String ext, byte[] bytes) {}
     record Attachment(String filename, String mime, byte[] bytes) {}
 
     static long id(String value) {
@@ -70,8 +125,14 @@ final class SaleService {
         return text;
     }
 
-    private static String code(String prefix) {
-        return prefix + "-" + UUID.randomUUID().toString().replace("-", "").toUpperCase(Locale.ROOT);
+    private static final java.util.concurrent.atomic.AtomicLong LAST_MILLIS = new java.util.concurrent.atomic.AtomicLong();
+
+    /** Mã giao dịch: PREFIX_id1_id2_..._millisecond. Millisecond luôn tăng để không trùng mã. */
+    private static String code(String prefix, long... ids) {
+        long millis = LAST_MILLIS.updateAndGet(last -> Math.max(System.currentTimeMillis(), last + 1));
+        var text = new StringBuilder(prefix);
+        for (long id : ids) text.append('_').append(id);
+        return text.append('_').append(millis).toString();
     }
 
     Staff actor(long id, int role, boolean lock) throws SQLException {
@@ -140,7 +201,7 @@ final class SaleService {
         return row;
     }
 
-    private Line line(JsonNode data, long minPrice) throws SQLException {
+    private Line line(JsonNode data, long minPrice, Long owner) throws SQLException {
         if (!data.isObject()) throw new ApiException("Dòng hàng không hợp lệ.");
         long product = id(data.get("product_id"), "Mặt hàng");
         long qty = integer(data.get("quantity"), "Số lượng", 1, 10_000);
@@ -158,8 +219,19 @@ final class SaleService {
         }
         var item = db.one(PRODUCT, product);
         if (item == null) throw new ApiException("Mặt hàng không còn hoạt động.");
-        long required = "SIM".equals(item.get("product_type")) ? qty : 0;
-        if (serials.size() != required) throw new ApiException("Serial phải khớp số lượng SIM. Hàng khác không dùng serial.");
+        boolean sim = "SIM".equals(item.get("product_type"));
+        if (owner == null) {
+            // Nhập kho: SIM bắt buộc serial; mặt hàng khác serial là tùy chọn nhưng nếu nhập thì phải đủ số lượng.
+            if (serials.size() != qty && (sim || !serials.isEmpty())) {
+                throw new ApiException("Số serial phải khớp số lượng" + (sim ? " SIM." : " hoặc để trống."));
+            }
+        } else {
+            // Bán hàng: bắt buộc chọn serial nếu là SIM hoặc kho đang quản lý serial cho mặt hàng này.
+            boolean tracked = sim || db.one(HAS_SERIAL, owner, product) != null;
+            if (serials.size() != (tracked ? qty : 0)) {
+                throw new ApiException(tracked ? "Serial phải khớp số lượng bán." : "Mặt hàng này không dùng serial.");
+            }
+        }
         return new Line(product, qty, price, List.copyOf(serials));
     }
 
@@ -174,7 +246,7 @@ final class SaleService {
         var lines = new ArrayList<Line>();
         var serials = new HashSet<String>();
         for (var entry : entries) {
-            Line line = line(entry, 0);
+            Line line = line(entry, 0, null);
             for (String serial : line.serials()) {
                 if (!serials.add(serial) || serials.size() > 10_000) {
                     throw new ApiException("Serial trùng giữa các dòng hoặc vượt 10.000 serial trên phiếu.");
@@ -182,13 +254,14 @@ final class SaleService {
             }
             lines.add(line);
         }
-        String code = code("NK");
+        String code = code("NK", owner, user.id());
         long receipt = db.insertId(INSERT_RECEIPT, "STOCK_TRANS_ID", code, owner, user.id(), new Jdbc.NationalText(note));
         for (var line : lines) {
             long detail = db.insertId(INSERT_RECEIPT_LINE, "STOCK_TRANS_DETAIL_ID",
                     receipt, line.product(), line.quantity(), line.price());
             db.batch(INSERT_SIM, line.serials().stream().map(s -> new Object[]{line.product(), owner, s, detail}).toList());
-            db.batch(INSERT_RECEIPT_SERIAL, line.serials().stream().map(s -> new Object[]{detail, s, s}).toList());
+            db.batch(INSERT_RECEIPT_SERIAL, spans(line.serials()).stream()
+                    .map(s -> new Object[]{detail, s.from(), s.to(), s.quantity()}).toList());
             db.update(ADD_STOCK, owner, line.product(), line.quantity());
         }
         return Map.of("code", code);
@@ -199,13 +272,13 @@ final class SaleService {
         if (number(actor(owner, 1, true).row(), "can_sell") != 1) {
             throw new ApiException(409, "Nhân viên đang bị khóa bán.");
         }
-        Line line = line(body, 1);
+        Line line = line(body, 1, owner);
         String customer = field(body, "customer", "Tên khách hàng", 150, false);
         String phone = field(body, "phone", "Số điện thoại", 20, false);
         if (db.update(SUBTRACT_STOCK, line.quantity(), owner, line.product(), line.quantity()) != 1) {
             throw new ApiException(409, "Số lượng tồn không đủ.");
         }
-        String code = code("BH");
+        String code = code("BH", owner);
         long sale = db.insertId(INSERT_SALE, "SALE_TRANS_ID", code, owner,
                 new Jdbc.NationalText(customer.isEmpty() ? "Khách lẻ" : customer), phone, line.quantity() * line.price());
         long detail = db.insertId(INSERT_SALE_LINE, "SALE_TRANS_DETAIL_ID",
@@ -215,7 +288,8 @@ final class SaleService {
                 throw new ApiException(409, "Serial " + serial + " không còn khả dụng trong kho này.");
             }
         }
-        db.batch(INSERT_SALE_SERIAL, line.serials().stream().map(s -> new Object[]{detail, line.product(), s, s}).toList());
+        db.batch(INSERT_SALE_SERIAL, spans(line.serials()).stream()
+                .map(s -> new Object[]{detail, line.product(), s.from(), s.to(), s.quantity()}).toList());
         return Map.of("code", code);
     }
 
@@ -239,10 +313,34 @@ final class SaleService {
         if (bytes.length == 0 || bytes.length > MAX_FILE) {
             throw new ApiException("Dung lượng chứng từ phải từ 1 byte đến 1 MB.");
         }
-        if (startsWith(bytes, "%PDF-".getBytes(StandardCharsets.US_ASCII))) return new Proof(filename, "application/pdf", bytes);
-        if (startsWith(bytes, new byte[]{(byte)0x89, 'P', 'N', 'G', 13, 10, 26, 10})) return new Proof(filename, "image/png", bytes);
-        if (startsWith(bytes, new byte[]{(byte)0xff, (byte)0xd8, (byte)0xff})) return new Proof(filename, "image/jpeg", bytes);
+        if (startsWith(bytes, "%PDF-".getBytes(StandardCharsets.US_ASCII))) return new Proof(filename, "pdf", bytes);
+        if (startsWith(bytes, new byte[]{(byte)0x89, 'P', 'N', 'G', 13, 10, 26, 10})) return new Proof(filename, "png", bytes);
+        if (startsWith(bytes, new byte[]{(byte)0xff, (byte)0xd8, (byte)0xff})) return new Proof(filename, "jpg", bytes);
         throw new ApiException("Chỉ nhận chứng từ PDF, PNG hoặc JPEG.");
+    }
+
+    private static String mimeOf(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".pdf")) return "application/pdf";
+        if (lower.endsWith(".png")) return "image/png";
+        return "image/jpeg";
+    }
+
+    /** Tên file lưu trên đĩa: mã yêu cầu + tên gốc đã làm sạch + đuôi theo nội dung thực. */
+    private static String storedName(String code, Proof proof) {
+        String base = proof.filename().replaceAll("^.*[\\\\/]", "");
+        int dot = base.lastIndexOf('.');
+        if (dot > 0) base = base.substring(0, dot);
+        base = base.replaceAll("[^A-Za-z0-9_-]", "_");
+        if (base.length() > 80) base = base.substring(0, 80);
+        if (base.isEmpty()) base = "chungtu";
+        return code + "_" + base + "." + proof.ext();
+    }
+
+    private static Path proofPath(String name) {
+        if (name == null || !SAFE_FILE.matcher(name).matches()) return null;
+        Path path = PROOF_DIR.resolve(name).normalize();
+        return path.startsWith(PROOF_DIR) ? path : null;
     }
 
     private static String hash(byte[] bytes) {
@@ -293,11 +391,18 @@ final class SaleService {
         if (total.compareTo(BigDecimal.valueOf(MAX_MONEY)) > 0) {
             throw new ApiException("Tổng tiền vượt giới hạn lưu trữ.");
         }
-        String code = code("TT");
+        String code = code("TT", owner);
+        String stored = storedName(code, proof);
         long request = db.insertId(INSERT_REQUEST, "DEBIT_CLEAR_REQUEST_ID",
-                code, owner, owner, total, new Jdbc.NationalText(proof.filename()), hash(proof.bytes()), bank);
+                code, owner, owner, total, new Jdbc.NationalText(stored), hash(proof.bytes()), bank);
         db.batch(INSERT_REQUEST_DEBT, debts.stream().map(d -> new Object[]{request, d.debtId(), d.amount()}).toList());
-        db.update(INSERT_PROOF, request, proof.mime(), proof.bytes());
+        // Ghi file cuối cùng: nếu lỗi ghi đĩa thì giao dịch DB được rollback.
+        try {
+            Files.createDirectories(PROOF_DIR);
+            Files.write(proofPath(stored), proof.bytes(), StandardOpenOption.CREATE_NEW);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Không ghi được chứng từ vào " + PROOF_DIR, e);
+        }
         return Map.of("code", code);
     }
 
@@ -310,15 +415,23 @@ final class SaleService {
     Object request(Staff user, long id) throws SQLException {
         var row = requestRow(user, id);
         row.put("debts", db.rows(REQUEST_LINES, id));
+        Path file = proofPath((String) row.get("proof_file_name"));
+        row.put("has_file", file != null && Files.isRegularFile(file) ? 1 : 0);
         return row;
     }
 
     Attachment download(Staff user, long id) throws SQLException {
         var row = requestRow(user, id);
-        var item = db.one(PROOF, id);
-        if (item == null) throw new ApiException(404, "Hồ sơ hiện chỉ có tên chứng từ.");
-        return new Attachment((String) row.get("proof_file_name"), (String) item.get("mime_type"),
-                (byte[]) item.get("content_blob"));
+        String name = (String) row.get("proof_file_name");
+        Path file = proofPath(name);
+        if (file == null || !Files.isRegularFile(file)) {
+            throw new ApiException(404, "Không tìm thấy tệp chứng từ trong thư mục " + PROOF_DIR + ".");
+        }
+        try {
+            return new Attachment(name, mimeOf(name), Files.readAllBytes(file));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     Object decide(Staff user, JsonNode body) throws SQLException {

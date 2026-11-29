@@ -66,6 +66,9 @@ public final class Main {
             return;
         }
 
+        SaleService.initProofDir();
+        LOG.info("Thư mục lưu chứng từ: " + SaleService.PROOF_DIR);
+
         var threads = Executors.newFixedThreadPool(6);
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 32);
         server.setExecutor(threads);

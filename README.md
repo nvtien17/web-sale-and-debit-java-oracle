@@ -71,7 +71,7 @@ Giao diện được Java phục vụ từ classpath. Mở qua địa chỉ web 
 
 1. Chọn **Tài chính** → **Nhập kho** → chọn kho NV01 hoặc NV02. Thêm một hay nhiều dòng rồi lưu. Nếu nhập SIM, nhập đủ serial, mỗi serial một dòng. Số 0 đầu được giữ nguyên.
 2. Chọn **Nhân viên** đúng kho → **Bán hàng**. Chọn hàng, số lượng, giá và serial nếu có. Sau khi lưu, tồn kho giảm ngay. Khoản nợ xuất hiện sau khi JOB_SYNC_DEBIT chạy. Bấm **Làm mới** để xem kết quả.
-3. Mở **Yêu cầu thanh toán**, chọn các khoản đã nộp đủ, nhập mã chuyển khoản, tải lên PDF/PNG/JPEG tối đa 1 MB và gửi. Tệp lưu trong WEB_CLEAR_PROOF. Hồ sơ cũ có thể chỉ lưu tên chứng từ.
+3. Mở **Yêu cầu thanh toán**, chọn các khoản đã nộp đủ, nhập mã chuyển khoản, tải lên PDF/PNG/JPEG tối đa 1 MB và gửi. Tệp lưu trong thư mục trên máy (mặc định `%USERPROFILE%\oracle-sale-proofs`, đổi bằng biến môi trường `PROOF_DIR`); DB chỉ lưu tên file ở `DEBIT_CLEAR_REQUEST.PROOF_FILE_NAME`. Bảng WEB_CLEAR_PROOF đã bị bỏ (chạy lại `sql/02_web_patch.sql` để xóa). Hồ sơ cũ không có file trong thư mục sẽ chỉ hiện tên chứng từ.
 4. Chuyển sang **Tài chính** → **Duyệt thanh toán** → mở hồ sơ. Kiểm tra chứng từ và nhập tiền thực nhận để duyệt, hoặc điền lý do nếu từ chối.
 5. JOB_PROCESS_DEBIT_CLEAR xử lý giảm nợ sau khi duyệt. Mở lại màn hình hoặc bấm **Làm mới** sau lượt chạy tiếp theo. Job chốt nợ lúc 01:45 và xét khóa bán lúc 02:00. Quyền bán được mở sau clear nếu nợ còn lại không vượt hạn mức có hiệu lực.
 

@@ -21,16 +21,10 @@ BEGIN
         EXECUTE IMMEDIATE 'ALTER TABLE debit_clear_request ADD processed_at TIMESTAMP';
     END IF;
 
+    -- Chứng từ nay lưu trên đĩa (thư mục PROOF_DIR), DB chỉ giữ tên file ở debit_clear_request.proof_file_name.
     SELECT COUNT(*) INTO object_count FROM user_tables WHERE table_name='WEB_CLEAR_PROOF';
-    IF object_count=0 THEN
-        EXECUTE IMMEDIATE '
-            CREATE TABLE web_clear_proof (
-                request_id NUMBER(12) PRIMARY KEY,
-                mime_type VARCHAR2(50) NOT NULL,
-                content_blob BLOB NOT NULL,
-                CONSTRAINT fk_web_clear_proof_req FOREIGN KEY(request_id)
-                REFERENCES debit_clear_request(debit_clear_request_id) ON DELETE CASCADE
-            )';
+    IF object_count>0 THEN
+        EXECUTE IMMEDIATE 'DROP TABLE web_clear_proof PURGE';
     END IF;
 END;
 /

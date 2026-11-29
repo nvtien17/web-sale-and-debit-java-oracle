@@ -129,6 +129,12 @@ final class Queries {
         WHERE owner_id=? AND product_offerings_id=? ORDER BY serial_no
         """;
 
+    static final String HAS_SERIAL = """
+        SELECT 1 found FROM stock_sim
+        WHERE owner_id=? AND product_offerings_id=? AND status=1
+        FETCH FIRST 1 ROWS ONLY
+        """;
+
     static final String PRODUCT = """
         SELECT product_type FROM product_offerings
         WHERE product_offerings_id=? AND is_active=1
@@ -151,7 +157,7 @@ final class Queries {
 
     static final String INSERT_RECEIPT_SERIAL = """
         INSERT INTO stock_trans_serial(stock_trans_detail_id,from_serial,to_serial,quantity)
-        VALUES(?,?,?,1)
+        VALUES(?,?,?,?)
         """;
 
     static final String ADD_STOCK = """
@@ -202,7 +208,7 @@ final class Queries {
 
     static final String INSERT_SALE_SERIAL = """
         INSERT INTO sale_trans_serial(sale_trans_detail_id,product_offerings_id,from_serial,to_serial,quantity)
-        VALUES(?,?,?,?,1)
+        VALUES(?,?,?,?,?)
         """;
 
     static final String USED_BANK_REFERENCE = """
@@ -237,17 +243,11 @@ final class Queries {
         VALUES(?,?,?)
         """;
 
-    static final String INSERT_PROOF = """
-        INSERT INTO web_clear_proof(request_id,mime_type,content_blob)
-        VALUES(?,?,?)
-        """;
-
     static final String REQUEST = """
         SELECT r.debit_clear_request_id request_id,r.request_code code,r.staff_id owner_id,
                r.requested_at,r.transfer_amount,r.proof_file_name,r.bank_reference,r.status,
-               r.approved_at,r.processed_at,r.received_amount,r.reject_reason,
-               CASE WHEN p.request_id IS NULL THEN 0 ELSE 1 END has_file
-        FROM debit_clear_request r LEFT JOIN web_clear_proof p ON p.request_id=r.debit_clear_request_id
+               r.approved_at,r.processed_at,r.received_amount,r.reject_reason
+        FROM debit_clear_request r
         WHERE r.debit_clear_request_id=? AND (?=1 OR r.staff_id=?)
         """;
 
@@ -256,10 +256,6 @@ final class Queries {
         FROM debit_clear_detail cd JOIN debit_transaction d ON d.debit_transaction_id=cd.debit_transaction_id
         JOIN sale_trans st ON st.sale_trans_id=d.sale_trans_id
         WHERE cd.debit_clear_request_id=? ORDER BY st.sale_trans_code
-        """;
-
-    static final String PROOF = """
-        SELECT mime_type,content_blob FROM web_clear_proof WHERE request_id=?
         """;
 
     static final String LOCK_REQUEST = """

@@ -141,17 +141,38 @@ function receipt(){
       field('Mặt hàng','<select id="product" required></select>')+
       field('Số lượng','<input type="number" id="qty" min="1" max="10000" value="1" required>')+
       field('Đơn giá nhập (₫)','<input type="number" id="price" min="0" max="1000000000" required>')+
-      '<label class="full" id="serial-field">Serial SIM<textarea id="serial" rows="2" placeholder="Dán mỗi serial một dòng"></textarea></label>'+
+      field('Cách nhập serial','<select id="serial-mode"><option value="single">Đơn lẻ</option><option value="range">Theo dải (từ serial → đến serial)</option></select>')+
+      '<label class="full" id="serial-single">Serial (mỗi serial một dòng)<textarea id="serial" rows="2" placeholder="Dán mỗi serial một dòng"></textarea></label>'+
+      '<div class="full" id="serial-range" hidden><div style="display:flex;gap:12px">'+
+        '<label style="flex:1">Từ serial<input id="serial-from" maxlength="60" placeholder="Ví dụ 8984001000"></label>'+
+        '<label style="flex:1">Đến serial<input id="serial-to" maxlength="60" placeholder="Ví dụ 8984001099"></label>'+
+      '</div></div>'+
+      '<p class="full" id="serial-count" style="margin:0;font-weight:600"></p>'+
       '</div><button>+ Thêm vào phiếu</button></form><div id="draft"></div>')+
     panel('Phiếu nhập đã lưu',table(['Mã phiếu','Kho nhập','Tổng tiền','Ngày nhập',''],
       data.receipts.map(r=>[esc(r.code),staffName(r.owner_id),money(r.amount),
         displayTime(r.created_at),action('receipt',r.receipt_id,'Xem')])));
 }
 
+// Gom serial liên tiếp (cùng tiền tố, cùng độ dài phần số) thành "từ – đến" để hiển thị.
+function spans(serials){
+  const items=serials.map(s=>{const m=/^(.*?)(\d+)$/.exec(s);return m?{s,p:m[1],d:m[2],n:BigInt(m[2])}:{s,p:s,d:null,n:0n};})
+    .sort((x,y)=>x.p<y.p?-1:x.p>y.p?1:(x.d?x.d.length:0)-(y.d?y.d.length:0)||(x.n<y.n?-1:x.n>y.n?1:0));
+  const out=[];let start=null,prev=null;
+  const flush=()=>{if(start)out.push(start.s===prev.s?start.s:start.s+' – '+prev.s);};
+  for(const it of items){
+    if(prev&&it.d&&prev.d&&it.p===prev.p&&it.d.length===prev.d.length&&it.n===prev.n+1n)prev=it;
+    else{flush();start=prev=it;}
+  }
+  flush();
+  return out;
+}
+
 function drawDraft(){
   $('draft').innerHTML='<div style="margin-top:15px">'+table(['Mặt hàng','SL','Đơn giá','Thành tiền','Serial',''],
     draft.map((l,i)=>[itemName(l.product_id),l.quantity,money(l.unit_price),
-      money(l.quantity*l.unit_price),l.serials.length,action('remove',i,'Xóa')]))+
+      money(l.quantity*l.unit_price),l.serials.length?'<div class="serial-list">'+esc(spans(l.serials).join(', '))+
+        ' <b>('+l.serials.length+' serial)</b></div>':'—',action('remove',i,'Xóa')]))+
     '</div><div class="actions">'+button('save-receipt','Lưu phiếu nhập','primary')+
     '<b>Tổng tiền '+money(sum(draft,x=>x.quantity*x.unit_price))+'</b></div>';
   $('save-receipt').disabled=!draft.length;
@@ -174,26 +195,64 @@ function bindReceipt(){
   const update=()=>{
     const p=item($('product').value);
     $('price').value=p?.list_price ?? '';
-    $('serial-field').hidden=p?.product_type!=='SIM';
+    const range=$('serial-mode').value==='range';
+    $('serial-single').hidden=range;
+    $('serial-range').hidden=!range;
+    $('serial').placeholder=p?.product_type==='SIM'?'Bắt buộc, mỗi serial một dòng':'Tùy chọn, mỗi serial một dòng';
   };
+  const expandRange=(from,to)=>{
+    const a=/^(.*?)(\d+)$/.exec(from),b=/^(.*?)(\d+)$/.exec(to);
+    if(!a||!b||a[1]!==b[1]||a[2].length!==b[2].length)throw Error('Dải serial phải cùng tiền tố và cùng độ dài phần số.');
+    const start=BigInt(a[2]),end=BigInt(b[2]);
+    if(end<start)throw Error('"Đến serial" phải lớn hơn hoặc bằng "Từ serial".');
+    if(end-start>=10000n)throw Error('Một dải tối đa 10.000 serial.');
+    const out=[];
+    for(let n=start;n<=end;n++)out.push(a[1]+String(n).padStart(a[2].length,'0'));
+    return out;
+  };
+  const currentSerials=()=>{
+    if($('serial-mode').value==='range'){
+      const from=$('serial-from').value.trim(),to=$('serial-to').value.trim();
+      return from||to?expandRange(from,to):[];
+    }
+    return $('serial').value.trim().split(/\s+/).filter(Boolean);
+  };
+  // Hiển thị số lượng serial ngay khi nhập và tự điền ô Số lượng.
+  const showCount=()=>{
+    const out=$('serial-count');
+    try{
+      const list=currentSerials();
+      if(!list.length){out.textContent='';return;}
+      out.style.color='';
+      out.textContent='Số lượng serial: '+list.length.toLocaleString('vi-VN')+
+        (list.length<=3?' ('+list.join(', ')+')':' ('+list[0]+' … '+list[list.length-1]+')');
+      if(list.length<=10000)$('qty').value=list.length;
+    }catch(e){
+      out.style.color='#b42318';
+      out.textContent=e.message;
+    }
+  };
+  ['serial','serial-from','serial-to'].forEach(id=>$(id).addEventListener('input',showCount));
+  $('serial-mode').addEventListener('change',showCount);
   const fill=()=>{
     $('product').innerHTML='<option value="">Chọn mặt hàng</option>'+data.products
       .filter(p=>p.is_active&&p.product_type===$('kind').value)
       .map(p=>option(p.product_id,p.product_code+' · '+p.product_name)).join('');
     update();
   };
-  $('kind').onchange=fill;$('product').onchange=update;fill();drawDraft();
+  $('kind').onchange=fill;$('product').onchange=update;$('serial-mode').onchange=update;fill();drawDraft();
   submit('add-line',()=>{
     const p=item($('product').value), quantity=+$('qty').value;
-    const serials=p.product_type==='SIM'?$('serial').value.trim().split(/\s+/).filter(Boolean):[];
-    if(p.product_type==='SIM'&&serials.length!==quantity)throw Error('Số serial SIM phải bằng số lượng.');
+    const serials=currentSerials();
+    if(p.product_type==='SIM'&&!serials.length)throw Error('SIM bắt buộc nhập serial.');
+    if(serials.length&&serials.length!==quantity)throw Error('Số serial ('+serials.length+') phải bằng số lượng ('+quantity+').');
     const existing=new Set(draft.flatMap(l=>l.serials));
     for(const s of serials){
       if(!/^[A-Za-z0-9-]{1,60}$/.test(s)||existing.has(s))throw Error('Serial trùng hoặc không hợp lệ.');
       existing.add(s);
     }
     draft.push({product_id:p.product_id,quantity,unit_price:+$('price').value,serials});
-    $('serial').value='';drawDraft();
+    $('serial').value='';$('serial-from').value='';$('serial-to').value='';drawDraft();
   });
 }
 
@@ -213,7 +272,7 @@ function drawStock(){
     }).map(s=>{
       const p=item(s.product_id);
       return [staffName(s.owner_id),esc(p.product_code),esc(p.product_name),esc(p.product_type),s.quantity,
-        p.product_type==='SIM'?action('serial',s.owner_id+'/'+s.product_id,'Xem'):'—'];
+        action('serial',s.owner_id+'/'+s.product_id,'Xem')];
     }));
 }
 
@@ -242,15 +301,18 @@ function bindSale(){
     $('qty').max=data.stock.find(s=>s.product_id===p.product_id).quantity;
     $('price').value=p.list_price;total();
     $('serial-field').innerHTML='';
-    $('sell-button').disabled=p.product_type==='SIM';
-    if(p.product_type!=='SIM')return;
+    $('sell-button').disabled=true;
     const records=await api('serials?owner='+accountId+'&product='+p.product_id);
     if($('sale-form')!==form||stamp!==version)return;
     const options=records.filter(s=>s.status===1);
-    $('serial-field').innerHTML='<b>Chọn một serial cho mỗi SIM</b><div class="actions">'+
-      (options.length?options.map(s=>'<label><input type="checkbox" name="serial" value="'+
-        esc(s.serial_no)+'"> '+esc(s.serial_no)+'</label>').join(''):'<span>Không có serial khả dụng.</span>')+'</div>';
-    $('sell-button').disabled=!options.length;
+    if(options.length){
+      $('serial-field').innerHTML='<b>Chọn một serial cho mỗi sản phẩm</b><div class="actions">'+
+        options.map(s=>'<label><input type="checkbox" name="serial" value="'+
+          esc(s.serial_no)+'"> '+esc(s.serial_no)+'</label>').join('')+'</div>';
+    }else if(p.product_type==='SIM'){
+      $('serial-field').innerHTML='<span>Không có serial khả dụng.</span>';
+    }
+    $('sell-button').disabled=!options.length&&p.product_type==='SIM';
   });
   $('product').onchange=update;$('qty').oninput=total;$('price').oninput=total;update();
   submit('sale-form',async ()=>{
