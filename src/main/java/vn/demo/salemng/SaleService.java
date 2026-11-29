@@ -275,12 +275,14 @@ final class SaleService {
         Line line = line(body, 1, owner);
         String customer = field(body, "customer", "Tên khách hàng", 150, false);
         String phone = field(body, "phone", "Số điện thoại", 20, false);
+        String address = field(body, "address", "Địa chỉ khách hàng", 300, false);
         if (db.update(SUBTRACT_STOCK, line.quantity(), owner, line.product(), line.quantity()) != 1) {
             throw new ApiException(409, "Số lượng tồn không đủ.");
         }
         String code = code("BH", owner);
         long sale = db.insertId(INSERT_SALE, "SALE_TRANS_ID", code, owner,
-                new Jdbc.NationalText(customer.isEmpty() ? "Khách lẻ" : customer), phone, line.quantity() * line.price());
+                new Jdbc.NationalText(customer.isEmpty() ? "Khách lẻ" : customer), phone,
+                address.isEmpty() ? null : new Jdbc.NationalText(address), line.quantity() * line.price());
         long detail = db.insertId(INSERT_SALE_LINE, "SALE_TRANS_DETAIL_ID",
                 sale, line.product(), line.quantity(), line.price());
         for (String serial : line.serials().stream().sorted().toList()) {

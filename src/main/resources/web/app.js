@@ -103,7 +103,7 @@ function requestTable(records){
 
 function salesTable(records){
   return table(['Mã bán','Nhân viên','Mặt hàng','Khách hàng','Tổng tiền','Trạng thái','Thời điểm'],
-    records.map(s=>[esc(s.code),staffName(s.owner_id),esc(s.products||'—'),esc(s.customer_name||'—'),
+    records.map(s=>[esc(s.code),staffName(s.owner_id),esc(s.products||'—'),esc(s.customer_name||'—')+(s.customer_address?'<br><small>'+esc(s.customer_address)+'</small>':''),
       money(s.amount),s.status===1?badge('Thành công','ok'):badge('Thất bại','bad'),displayTime(s.created_at)]));
 }
 
@@ -286,6 +286,7 @@ function sale(){
     field('Đơn giá bán (₫)','<input type="number" min="1" max="1000000000" id="price" required>')+
     field('Tên khách hàng','<input id="customer" maxlength="150" placeholder="Khách lẻ">')+
     field('Số điện thoại','<input id="phone" maxlength="20" type="tel">')+
+    '<label class="full">Địa chỉ khách hàng<input id="address" maxlength="300" placeholder="Số nhà, đường, phường/xã, quận/huyện, tỉnh/thành"></label>'+
     '<div id="serial-field" class="full"></div></div><div class="actions">'+
     '<button class="primary" id="sell-button">Ghi nhận bán hàng</button><b id="sale-total"></b></div></form>';
   return heading('Bán hàng','Lập giao dịch và xuất hàng từ kho của bạn.')+
@@ -317,7 +318,7 @@ function bindSale(){
   $('product').onchange=update;$('qty').oninput=total;$('price').oninput=total;update();
   submit('sale-form',async ()=>{
     const result=await api('sales',{product_id:+$('product').value,quantity:+$('qty').value,
-      unit_price:+$('price').value,customer:$('customer').value,phone:$('phone').value,
+      unit_price:+$('price').value,customer:$('customer').value,phone:$('phone').value,address:$('address').value,
       serials:new FormData(form).getAll('serial')});
     notify('Đã ghi nhận '+result.code+'. Oracle Scheduler sẽ đồng bộ công nợ.');await refresh();
   });

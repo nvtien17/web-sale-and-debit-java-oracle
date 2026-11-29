@@ -49,7 +49,7 @@ final class Queries {
 
     static final String SALES = """
         SELECT st.sale_trans_code code, st.staff_id owner_id, st.sale_date created_at,
-               st.amount, st.customer_name, st.status,
+               st.amount, st.customer_name, st.customer_phone, st.customer_address, st.status,
                (SELECT LISTAGG(p.product_name, ', ' ON OVERFLOW TRUNCATE)
                          WITHIN GROUP (ORDER BY sd.sale_trans_detail_id)
                 FROM sale_trans_detail sd JOIN product_offerings p
@@ -192,8 +192,8 @@ final class Queries {
         """;
 
     static final String INSERT_SALE = """
-        INSERT INTO sale_trans(sale_trans_code,staff_id,sale_type,customer_name,customer_phone,amount,status)
-        VALUES(?,?,'RETAIL',?,?,?,1)
+        INSERT INTO sale_trans(sale_trans_code,staff_id,sale_type,customer_name,customer_phone,customer_address,amount,status)
+        VALUES(?,?,'RETAIL',?,?,?,?,1)
         """;
 
     static final String INSERT_SALE_LINE = """
