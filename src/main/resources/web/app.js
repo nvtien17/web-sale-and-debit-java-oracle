@@ -266,6 +266,13 @@ function drawDraft(){
     '<b>Tổng tiền '+money(sum(draft,x=>x.quantity*x.unit_price))+'</b></div>';
   $('save-receipt').disabled=!draft.length;
   $('save-receipt').onclick=task(async ()=>{
+    if(!$('owner').value)throw Error('Vui lòng chọn kho nhập.');
+    const accepted=await confirmDialog('Xác nhận lưu phiếu nhập',
+      '<p>Kho nhận: <b>'+staffName(+$('owner').value)+'</b></p>'+
+      table(['Mặt hàng','SL','Đơn giá','Serial'],draft.map(l=>[itemName(l.product_id),l.quantity,money(l.unit_price),
+        l.serials.length?esc(spans(l.serials).join(', '))+' ('+l.serials.length+')':'—']))+
+      '<p><b>Tổng tiền '+money(sum(draft,x=>x.quantity*x.unit_price))+'</b></p>','Lưu phiếu nhập');
+    if(!accepted)return;
     $('save-receipt').disabled=true;
     $('role').disabled=true;
     try{
@@ -390,6 +397,15 @@ function bindSale(){
       const missing=list.filter(s=>!available.has(s));
       if(missing.length)throw Error('Serial không có trong kho: '+missing.slice(0,5).join(', ')+(missing.length>5?'…':''));
     }
+    const accepted=await confirmDialog('Xác nhận bán hàng',
+      '<p>Mặt hàng: <b>'+itemName(+$('product').value)+'</b></p>'+
+      '<p>Số lượng: <b>'+quantity.toLocaleString('vi-VN')+'</b> · Đơn giá: <b>'+money(+$('price').value)+'</b></p>'+
+      '<p>Khách hàng: <b>'+esc($('customer').value.trim()||'Khách lẻ')+'</b>'+
+        ($('phone').value.trim()?' · '+esc($('phone').value.trim()):'')+'</p>'+
+      ($('address').value.trim()?'<p>Địa chỉ: '+esc($('address').value.trim())+'</p>':'')+
+      (list.length?'<p>Serial: '+esc(spans(list).join(', '))+' ('+list.length+' serial)</p>':'')+
+      '<p><b>Thành tiền '+money(quantity*+$('price').value)+'</b></p>','Ghi nhận bán hàng');
+    if(!accepted)return;
     const result=await api('sales',{product_id:+$('product').value,quantity,
       unit_price:+$('price').value,customer:$('customer').value,phone:$('phone').value,address:$('address').value,
       serials:list});
@@ -453,6 +469,13 @@ function bindRequest(){
     const ids=selected(),file=$('file').files[0],bank=$('bank').value;
     if(!ids.length)throw Error('Chọn ít nhất một giao dịch.');
     if(!file||file.size>1048576||!file.size)throw Error('Chứng từ phải có dung lượng tối đa 1 MB.');
+    const chosen=data.debts.filter(d=>ids.includes(d.debt_id));
+    const accepted=await confirmDialog('Xác nhận gửi yêu cầu thanh toán',
+      table(['Mã bán','Số tiền'],chosen.map(d=>[esc(d.code),money(d.remain_amount)]))+
+      '<p>Mã chuyển khoản: <b>'+esc(bank)+'</b></p>'+
+      '<p>Chứng từ: <b>'+esc(file.name)+'</b></p>'+
+      '<p><b>Tổng nộp '+money(sum(chosen,d=>d.remain_amount))+'</b></p>','Gửi yêu cầu');
+    if(!accepted)return;
     const raw=await new Promise((resolve,reject)=>{
       const reader=new FileReader();
       reader.onload=()=>resolve(reader.result.split(',')[1]);
@@ -497,10 +520,37 @@ async function bindAudit(){
     const log=await api('history');
     node.innerHTML=panel('Lịch sử khóa/mở bán',table(['Nhân viên','Thao tác','Thời điểm','Người thay đổi'],
       log.locks.map(s=>[staffName(s.owner_id),esc(s.action_type),displayTime(s.changed_at),esc(s.changed_by)])))+
-      panel('Biến động tồn kho',table(['Kho','Mặt hàng','Tồn trước','Tồn sau','Thao tác','Thời điểm'],
-        log.stock.map(s=>[staffName(s.owner_id),itemName(s.product_id),s.old_quantity,s.new_quantity,
-          esc(s.action_type),displayTime(s.changed_at)])));
+      panel('Biến động tồn kho','<div class="fields">'+
+        (financial()?field('Kho','<select id="log-owner"><option value="">Tất cả</option>'+accountOptions()+'</select>'):'')+
+        field('Mặt hàng','<select id="log-product"><option value="">Tất cả</option>'+
+          data.products.map(p=>option(p.product_id,p.product_code+' · '+p.product_name)).join('')+'</select>')+
+        '</div><div id="stock-log" style="margin-top:12px"></div>');
+    const drawLog=()=>{
+      const owner=Number($('log-owner')?.value||0),product=Number($('log-product').value||0);
+      const rows=log.stock.filter(s=>(!owner||s.owner_id===owner)&&(!product||s.product_id===product));
+      $('stock-log').innerHTML=table(['Kho','Mặt hàng','Tồn trước','Tồn sau','Thao tác','Thời điểm'],
+        rows.map(s=>[staffName(s.owner_id),itemName(s.product_id),s.old_quantity,s.new_quantity,
+          esc(s.action_type),displayTime(s.changed_at)]))+
+        '<p class="note">Hiển thị '+rows.length+' / '+log.stock.length+' dòng (tối đa 200 dòng gần nhất).</p>';
+    };
+    drawLog();
+    ['log-owner','log-product'].forEach(id=>{if($(id))$(id).onchange=drawLog;});
   }catch(error){node.innerHTML='<p class="note">'+esc(error.message)+'</p>';}
+}
+
+// Hộp thoại xác nhận: trả về true nếu bấm xác nhận, false nếu hủy hoặc đóng (Esc).
+function confirmDialog(title,body,okLabel='Xác nhận'){
+  return new Promise(resolve=>{
+    const dlg=$('modal');
+    let ok=false;
+    dlg.innerHTML='<div class="row"><h2>'+title+'</h2></div>'+body+
+      '<div class="actions" style="margin-top:16px"><button type="button" class="primary" id="confirm-ok">'+okLabel+
+      '</button><button type="button" id="confirm-cancel">Hủy</button></div>';
+    $('confirm-ok').onclick=()=>{ok=true;dlg.close();};
+    $('confirm-cancel').onclick=()=>dlg.close();
+    dlg.addEventListener('close',()=>resolve(ok),{once:true});
+    if(!dlg.open)dlg.showModal();
+  });
 }
 
 function modal(title, entries){
@@ -536,6 +586,13 @@ async function showRequest(id){
     const decision=event.submitter.value;
     const reason=$('reason').value.trim();
     if(decision==='reject'&&!reason)throw Error('Vui lòng nhập lý do từ chối.');
+    const approve=decision==='approve';
+    const accepted=await confirmDialog(approve?'Xác nhận phê duyệt':'Xác nhận từ chối',
+      '<p>Hồ sơ: <b>'+esc(r.code)+'</b> · '+staffName(r.owner_id)+'</p>'+
+      '<p>Số tiền yêu cầu: <b>'+money(r.transfer_amount)+'</b></p>'+
+      (approve?'<p>Ghi nhận tiền thực nhận bằng số tiền yêu cầu và giảm công nợ các giao dịch trong hồ sơ.</p>'
+        :'<p>Lý do từ chối: '+esc(reason)+'</p>'),approve?'Phê duyệt':'Từ chối');
+    if(!accepted){await showRequest(id);return;}
     await api('decisions',{request_id:id,decision,reason});
     $('modal').close();
     notify(decision==='approve'?'Đã duyệt. Oracle Scheduler sẽ xử lý giảm nợ.':'Đã từ chối hồ sơ.');
