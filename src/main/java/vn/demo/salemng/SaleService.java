@@ -445,7 +445,8 @@ final class SaleService {
         switch (body.path("decision").asText()) {
             case "approve" -> {
                 long total = number(request, "transfer_amount");
-                long amount = integer(body.get("received_amount"), "Tiền thực nhận", total, MAX_MONEY);
+                // Tiền thực nhận mặc định bằng số tiền yêu cầu.
+                long amount = total;
                 var counts = db.one(REQUEST_TOTAL, key);
                 if (number(counts, "detail_count") == 0
                         || ((BigDecimal) counts.get("total")).compareTo(BigDecimal.valueOf(total)) != 0) {

@@ -141,31 +141,120 @@ function receipt(){
       field('Mặt hàng','<select id="product" required></select>')+
       field('Số lượng','<input type="number" id="qty" min="1" max="10000" value="1" required>')+
       field('Đơn giá nhập (₫)','<input type="number" id="price" min="0" max="1000000000" required>')+
-      field('Cách nhập serial','<select id="serial-mode"><option value="single">Đơn lẻ</option><option value="range">Theo dải (từ serial → đến serial)</option></select>')+
-      '<label class="full" id="serial-single">Serial (mỗi serial một dòng)<textarea id="serial" rows="2" placeholder="Dán mỗi serial một dòng"></textarea></label>'+
-      '<div class="full" id="serial-range" hidden><div style="display:flex;gap:12px">'+
-        '<label style="flex:1">Từ serial<input id="serial-from" maxlength="60" placeholder="Ví dụ 8984001000"></label>'+
-        '<label style="flex:1">Đến serial<input id="serial-to" maxlength="60" placeholder="Ví dụ 8984001099"></label>'+
-      '</div></div>'+
-      '<p class="full" id="serial-count" style="margin:0;font-weight:600"></p>'+
+      serialInputs()+
       '</div><button>+ Thêm vào phiếu</button></form><div id="draft"></div>')+
     panel('Phiếu nhập đã lưu',table(['Mã phiếu','Kho nhập','Tổng tiền','Ngày nhập',''],
       data.receipts.map(r=>[esc(r.code),staffName(r.owner_id),money(r.amount),
         displayTime(r.created_at),action('receipt',r.receipt_id,'Xem')])));
 }
 
-// Gom serial liên tiếp (cùng tiền tố, cùng độ dài phần số) thành "từ – đến" để hiển thị.
-function spans(serials){
+// Gom serial liên tiếp (cùng tiền tố, cùng độ dài phần số) thành dải {from,to,count,list}.
+function serialSpans(serials){
   const items=serials.map(s=>{const m=/^(.*?)(\d+)$/.exec(s);return m?{s,p:m[1],d:m[2],n:BigInt(m[2])}:{s,p:s,d:null,n:0n};})
     .sort((x,y)=>x.p<y.p?-1:x.p>y.p?1:(x.d?x.d.length:0)-(y.d?y.d.length:0)||(x.n<y.n?-1:x.n>y.n?1:0));
-  const out=[];let start=null,prev=null;
-  const flush=()=>{if(start)out.push(start.s===prev.s?start.s:start.s+' – '+prev.s);};
+  const out=[];let cur=null,prev=null;
   for(const it of items){
-    if(prev&&it.d&&prev.d&&it.p===prev.p&&it.d.length===prev.d.length&&it.n===prev.n+1n)prev=it;
-    else{flush();start=prev=it;}
+    if(prev&&it.d&&prev.d&&it.p===prev.p&&it.d.length===prev.d.length&&it.n===prev.n+1n){cur.to=it.s;cur.list.push(it.s);}
+    else{cur={from:it.s,to:it.s,list:[it.s]};out.push(cur);}
+    prev=it;
   }
-  flush();
+  return out.map(x=>({from:x.from,to:x.to,count:x.list.length,list:x.list}));
+}
+
+function spans(serials){
+  return serialSpans(serials).map(x=>x.from===x.to?x.from:x.from+' – '+x.to);
+}
+
+// Bung dải "từ serial → đến serial" thành danh sách serial đơn lẻ.
+function expandRange(from,to){
+  const a=/^(.*?)(\d+)$/.exec(from),b=/^(.*?)(\d+)$/.exec(to);
+  if(!a||!b||a[1]!==b[1]||a[2].length!==b[2].length)throw Error('Dải serial phải cùng tiền tố và cùng độ dài phần số.');
+  const start=BigInt(a[2]),end=BigInt(b[2]);
+  if(end<start)throw Error('"Đến serial" phải lớn hơn hoặc bằng "Từ serial".');
+  if(end-start>=10000n)throw Error('Một dải tối đa 10.000 serial.');
+  const out=[];
+  for(let n=start;n<=end;n++)out.push(a[1]+String(n).padStart(a[2].length,'0'));
   return out;
+}
+
+// Khối nhập serial dùng chung cho nhập kho và bán hàng.
+function serialInputs(){
+  return field('Cách nhập serial','<select id="serial-mode"><option value="single">Đơn lẻ</option><option value="range">Theo dải (từ serial → đến serial)</option></select>')+
+    '<label class="full" id="serial-single">Serial (mỗi serial một dòng)<textarea id="serial" rows="2" placeholder="Dán mỗi serial một dòng"></textarea></label>'+
+    '<div class="full" id="serial-range" hidden><div style="display:flex;gap:12px">'+
+      '<label style="flex:1">Từ serial<input id="serial-from" maxlength="60" placeholder="Ví dụ 8984001000"></label>'+
+      '<label style="flex:1">Đến serial<input id="serial-to" maxlength="60" placeholder="Ví dụ 8984001099"></label>'+
+    '</div></div>'+
+    '<p class="full" id="serial-count" style="margin:0;font-weight:600"></p>';
+}
+
+// Gắn xử lý cho khối serialInputs. onChange(list) có thể trả {text,bad} để thêm ghi chú vào dòng đếm.
+function bindSerialInputs(onChange){
+  const current=()=>{
+    if($('serial-mode').value==='range'){
+      const from=$('serial-from').value.trim(),to=$('serial-to').value.trim();
+      return from||to?expandRange(from,to):[];
+    }
+    return $('serial').value.trim().split(/\s+/).filter(Boolean);
+  };
+  const refresh=()=>{
+    const range=$('serial-mode').value==='range';
+    $('serial-single').hidden=range;
+    $('serial-range').hidden=!range;
+    const out=$('serial-count');
+    out.style.color='';
+    try{
+      const list=current();
+      if(!list.length){out.textContent='';if(onChange)onChange(list);return;}
+      const extra=onChange?onChange(list):null;
+      out.textContent='Số lượng serial: '+list.length.toLocaleString('vi-VN')+
+        (list.length<=3?' ('+list.join(', ')+')':' ('+list[0]+' … '+list[list.length-1]+')')+
+        (extra&&extra.text?' · '+extra.text:'');
+      if(extra&&extra.bad)out.style.color='#b42318';
+    }catch(e){
+      out.style.color='#b42318';
+      out.textContent=e.message;
+    }
+  };
+  ['serial','serial-from','serial-to'].forEach(id=>$(id).addEventListener('input',refresh));
+  $('serial-mode').addEventListener('change',refresh);
+  return {current,refresh,clear(){$('serial').value='';$('serial-from').value='';$('serial-to').value='';refresh();}};
+}
+
+// Sao chép vào clipboard, có phương án dự phòng khi trình duyệt chặn.
+const copyStore=[];
+const copyBtn=(label,text)=>{copyStore.push(text);return '<button type="button" data-copy="'+(copyStore.length-1)+'">'+label+'</button>';};
+async function copyText(text){
+  try{
+    await navigator.clipboard.writeText(text);
+  }catch{
+    const t=document.createElement('textarea');
+    t.value=text;t.style.position='fixed';t.style.opacity='0';
+    (document.querySelector('dialog[open]')||document.body).appendChild(t);
+    t.select();
+    const ok=document.execCommand('copy');
+    t.remove();
+    if(!ok)throw Error('Trình duyệt không cho sao chép tự động.');
+  }
+}
+
+// Cửa sổ xem serial của một kho theo dải, có nút sao chép.
+async function showSerials(owner,product){
+  const rows=await api('serials?owner='+owner+'&product='+product);
+  copyStore.length=0;
+  const inStock=rows.filter(r=>r.status===1).map(r=>r.serial_no);
+  const sold=rows.filter(r=>r.status!==1).map(r=>r.serial_no);
+  const block=(title,list,tone)=>{
+    const sp=serialSpans(list);
+    const head='<div class="row" style="margin-top:14px"><h3>'+badge(title,tone)+' '+list.length.toLocaleString('vi-VN')+' serial</h3></div>';
+    if(!sp.length)return head+'<p class="empty">Không có serial.</p>';
+    // Mỗi serial một nút sao chép; với dải thì sao chép "từ" và "đến" riêng.
+    return head+table(['Từ serial','Đến serial','Số lượng'],sp.map(x=>[
+      esc(x.from)+' '+copyBtn('Sao chép',x.from),
+      esc(x.to)+' '+copyBtn('Sao chép',x.to),
+      x.count.toLocaleString('vi-VN')]));
+  };
+  modal('Serial · '+itemName(product),block('Trong kho',inStock,'ok')+block('Đã bán',sold,''));
 }
 
 function drawDraft(){
@@ -192,58 +281,23 @@ function drawDraft(){
 }
 
 function bindReceipt(){
+  // Nhập serial: tự điền ô Số lượng theo số serial.
+  const serialUi=bindSerialInputs(list=>{if(list.length&&list.length<=10000)$('qty').value=list.length;});
   const update=()=>{
     const p=item($('product').value);
     $('price').value=p?.list_price ?? '';
-    const range=$('serial-mode').value==='range';
-    $('serial-single').hidden=range;
-    $('serial-range').hidden=!range;
     $('serial').placeholder=p?.product_type==='SIM'?'Bắt buộc, mỗi serial một dòng':'Tùy chọn, mỗi serial một dòng';
   };
-  const expandRange=(from,to)=>{
-    const a=/^(.*?)(\d+)$/.exec(from),b=/^(.*?)(\d+)$/.exec(to);
-    if(!a||!b||a[1]!==b[1]||a[2].length!==b[2].length)throw Error('Dải serial phải cùng tiền tố và cùng độ dài phần số.');
-    const start=BigInt(a[2]),end=BigInt(b[2]);
-    if(end<start)throw Error('"Đến serial" phải lớn hơn hoặc bằng "Từ serial".');
-    if(end-start>=10000n)throw Error('Một dải tối đa 10.000 serial.');
-    const out=[];
-    for(let n=start;n<=end;n++)out.push(a[1]+String(n).padStart(a[2].length,'0'));
-    return out;
-  };
-  const currentSerials=()=>{
-    if($('serial-mode').value==='range'){
-      const from=$('serial-from').value.trim(),to=$('serial-to').value.trim();
-      return from||to?expandRange(from,to):[];
-    }
-    return $('serial').value.trim().split(/\s+/).filter(Boolean);
-  };
-  // Hiển thị số lượng serial ngay khi nhập và tự điền ô Số lượng.
-  const showCount=()=>{
-    const out=$('serial-count');
-    try{
-      const list=currentSerials();
-      if(!list.length){out.textContent='';return;}
-      out.style.color='';
-      out.textContent='Số lượng serial: '+list.length.toLocaleString('vi-VN')+
-        (list.length<=3?' ('+list.join(', ')+')':' ('+list[0]+' … '+list[list.length-1]+')');
-      if(list.length<=10000)$('qty').value=list.length;
-    }catch(e){
-      out.style.color='#b42318';
-      out.textContent=e.message;
-    }
-  };
-  ['serial','serial-from','serial-to'].forEach(id=>$(id).addEventListener('input',showCount));
-  $('serial-mode').addEventListener('change',showCount);
   const fill=()=>{
     $('product').innerHTML='<option value="">Chọn mặt hàng</option>'+data.products
       .filter(p=>p.is_active&&p.product_type===$('kind').value)
       .map(p=>option(p.product_id,p.product_code+' · '+p.product_name)).join('');
     update();
   };
-  $('kind').onchange=fill;$('product').onchange=update;$('serial-mode').onchange=update;fill();drawDraft();
+  $('kind').onchange=fill;$('product').onchange=update;fill();drawDraft();serialUi.refresh();
   submit('add-line',()=>{
     const p=item($('product').value), quantity=+$('qty').value;
-    const serials=currentSerials();
+    const serials=serialUi.current();
     if(p.product_type==='SIM'&&!serials.length)throw Error('SIM bắt buộc nhập serial.');
     if(serials.length&&serials.length!==quantity)throw Error('Số serial ('+serials.length+') phải bằng số lượng ('+quantity+').');
     const existing=new Set(draft.flatMap(l=>l.serials));
@@ -252,7 +306,7 @@ function bindReceipt(){
       existing.add(s);
     }
     draft.push({product_id:p.product_id,quantity,unit_price:+$('price').value,serials});
-    $('serial').value='';$('serial-from').value='';$('serial-to').value='';drawDraft();
+    serialUi.clear();drawDraft();
   });
 }
 
@@ -287,7 +341,10 @@ function sale(){
     field('Tên khách hàng','<input id="customer" maxlength="150" placeholder="Khách lẻ">')+
     field('Số điện thoại','<input id="phone" maxlength="20" type="tel">')+
     '<label class="full">Địa chỉ khách hàng<input id="address" maxlength="300" placeholder="Số nhà, đường, phường/xã, quận/huyện, tỉnh/thành"></label>'+
-    '<div id="serial-field" class="full"></div></div><div class="actions">'+
+    '<div class="full actions"><button type="button" id="view-serial">Xem serial trong kho</button>'+
+      '<span id="serial-hint" class="note"></span></div>'+
+    '<div class="full" id="serial-box" hidden><div class="fields">'+serialInputs()+'</div></div>'+
+    '</div><div class="actions">'+
     '<button class="primary" id="sell-button">Ghi nhận bán hàng</button><b id="sale-total"></b></div></form>';
   return heading('Bán hàng','Lập giao dịch và xuất hàng từ kho của bạn.')+
     panel('Giao dịch mới',view)+panel('Lịch sử bán hàng',salesTable(data.sales));
@@ -296,44 +353,78 @@ function sale(){
 function bindSale(){
   const form=$('sale-form');
   let version=0;
+  let available=new Set(),tracked=false;
   const total=()=>{$('sale-total').textContent='Thành tiền '+money(+$('qty').value*+$('price').value);};
+  // Nhập serial: tự điền số lượng và cảnh báo serial không có trong kho.
+  const serialUi=bindSerialInputs(list=>{
+    if(list.length&&list.length<=10000){$('qty').value=list.length;total();}
+    const missing=list.filter(s=>!available.has(s));
+    return missing.length?{text:missing.length+' serial không có trong kho',bad:true}:{text:'đều có trong kho'};
+  });
   const update=task(async ()=>{
     const stamp=++version,p=item($('product').value);
     $('qty').max=data.stock.find(s=>s.product_id===p.product_id).quantity;
     $('price').value=p.list_price;total();
-    $('serial-field').innerHTML='';
+    available=new Set();tracked=false;
+    $('serial-box').hidden=true;
     $('sell-button').disabled=true;
+    serialUi.clear();
     const records=await api('serials?owner='+accountId+'&product='+p.product_id);
     if($('sale-form')!==form||stamp!==version)return;
-    const options=records.filter(s=>s.status===1);
-    if(options.length){
-      $('serial-field').innerHTML='<b>Chọn một serial cho mỗi sản phẩm</b><div class="actions">'+
-        options.map(s=>'<label><input type="checkbox" name="serial" value="'+
-          esc(s.serial_no)+'"> '+esc(s.serial_no)+'</label>').join('')+'</div>';
-    }else if(p.product_type==='SIM'){
-      $('serial-field').innerHTML='<span>Không có serial khả dụng.</span>';
-    }
-    $('sell-button').disabled=!options.length&&p.product_type==='SIM';
+    available=new Set(records.filter(s=>s.status===1).map(s=>s.serial_no));
+    tracked=p.product_type==='SIM'||available.size>0;
+    $('serial-box').hidden=!tracked;
+    $('serial-hint').textContent=tracked
+      ?'Nhập serial cần bán, số serial phải bằng số lượng. Trong kho còn '+available.size.toLocaleString('vi-VN')+' serial.'
+      :'Mặt hàng này không dùng serial.';
+    $('sell-button').disabled=p.product_type==='SIM'&&!available.size;
   });
+  $('view-serial').onclick=task(()=>showSerials(accountId,+$('product').value));
   $('product').onchange=update;$('qty').oninput=total;$('price').oninput=total;update();
   submit('sale-form',async ()=>{
-    const result=await api('sales',{product_id:+$('product').value,quantity:+$('qty').value,
+    const list=serialUi.current(),quantity=+$('qty').value;
+    if(!tracked&&list.length)throw Error('Mặt hàng này không dùng serial.');
+    if(tracked){
+      if(list.length!==quantity)throw Error('Số serial ('+list.length+') phải bằng số lượng ('+quantity+').');
+      if(new Set(list).size!==list.length)throw Error('Serial bị trùng.');
+      const missing=list.filter(s=>!available.has(s));
+      if(missing.length)throw Error('Serial không có trong kho: '+missing.slice(0,5).join(', ')+(missing.length>5?'…':''));
+    }
+    const result=await api('sales',{product_id:+$('product').value,quantity,
       unit_price:+$('price').value,customer:$('customer').value,phone:$('phone').value,address:$('address').value,
-      serials:new FormData(form).getAll('serial')});
+      serials:list});
     notify('Đã ghi nhận '+result.code+'. Oracle Scheduler sẽ đồng bộ công nợ.');await refresh();
   });
 }
 
 function debt(){
   return heading('Công nợ','Theo dõi giao dịch đã đồng bộ và số dư các kỳ đã chốt.')+
-    panel('Công nợ theo giao dịch',table(['Mã bán','Nhân viên','Nợ gốc','Đã trả','Còn nợ','Trạng thái'],
-      data.debts.map(d=>[esc(d.code),staffName(d.owner_id),money(d.debit_amount),money(d.cleared_amount),
-        money(d.remain_amount),d.remain_amount===0?badge('Đã thanh toán','ok'):
-          d.cleared_amount>0?badge('Đã trả một phần','warn'):badge('Chưa thanh toán','warn')])),
+    panel('Công nợ theo giao dịch','<div class="fields">'+
+      (financial()?field('Nhân viên','<select id="debt-staff"><option value="">Tất cả</option>'+accountOptions()+'</select>'):'')+
+      field('Trạng thái','<select id="debt-status"><option value="">Tất cả</option>'+
+        option('unpaid','Chưa thanh toán')+option('partial','Đã trả một phần')+option('paid','Đã thanh toán')+'</select>')+
+      field('Mã giao dịch','<input id="debt-code" placeholder="Ví dụ BH_1_">')+
+      '</div><div id="debt-list" style="margin-top:12px"></div>',
       financial()?'':link('request','Tạo yêu cầu'))+
     panel('Số dư đã chốt cuối ngày',table(['Ngày','Nhân viên','Đầu kỳ','Phát sinh','Đã trả','Điều chỉnh','Cuối kỳ','Hạn mức'],
       data.snapshots.map(s=>[esc(s.day),staffName(s.owner_id),...['opening_amount','debit_in_day','clear_in_day',
         'adjustment_amount','closing_amount','limit_amount'].map(k=>money(s[k]))])));
+}
+
+// Trạng thái công nợ: paid (còn nợ = 0), partial (đã trả một phần), unpaid (chưa trả).
+const debtState = d => d.remain_amount===0?'paid':d.cleared_amount>0?'partial':'unpaid';
+
+function drawDebts(){
+  const staff=Number($('debt-staff')?.value||0);
+  const status=$('debt-status').value;
+  const code=$('debt-code').value.trim().toLocaleLowerCase('vi');
+  const rows=data.debts.filter(d=>(!staff||d.owner_id===staff)&&(!status||debtState(d)===status)&&
+    (!code||String(d.code).toLocaleLowerCase('vi').includes(code)));
+  const labels={paid:badge('Đã thanh toán','ok'),partial:badge('Đã trả một phần','warn'),unpaid:badge('Chưa thanh toán','warn')};
+  $('debt-list').innerHTML=table(['Mã bán','Nhân viên','Nợ gốc','Đã trả','Còn nợ','Trạng thái'],
+    rows.map(d=>[esc(d.code),staffName(d.owner_id),money(d.debit_amount),money(d.cleared_amount),
+      money(d.remain_amount),labels[debtState(d)]]))+
+    '<p class="note">Hiển thị '+rows.length+' / '+data.debts.length+' giao dịch.</p>';
 }
 
 function request(){
@@ -432,8 +523,8 @@ async function showRequest(id){
     (r.reject_reason?'<p>Lý do: '+esc(r.reject_reason)+'</p>':'')+
     (r.processed_at?'<p>Đã xử lý: '+displayTime(r.processed_at)+'</p>':'')+
     (financial()&&r.status===1?'<form id="decision"><div class="fields">'+
-      field('Tiền thực nhận (₫)','<input id="received" type="number" min="0" step="1">')+
-      field('Lý do từ chối','<input id="reason" maxlength="500">')+
+      '<p class="full" style="margin:0">Phê duyệt sẽ ghi nhận tiền thực nhận bằng số tiền yêu cầu: <b>'+money(r.transfer_amount)+'</b>.</p>'+
+      '<label class="full">Lý do từ chối (bắt buộc khi từ chối)<input id="reason" maxlength="500"></label>'+
       '</div><div class="actions"><button class="primary" value="approve">Phê duyệt</button>'+
       '<button value="reject">Từ chối</button></div></form>':''));
   if(r.has_file)$('download').onclick=task(async ()=>{
@@ -443,7 +534,9 @@ async function showRequest(id){
   });
   if($('decision'))submit('decision',async event=>{
     const decision=event.submitter.value;
-    await api('decisions',{request_id:id,decision,received_amount:Number($('received').value),reason:$('reason').value});
+    const reason=$('reason').value.trim();
+    if(decision==='reject'&&!reason)throw Error('Vui lòng nhập lý do từ chối.');
+    await api('decisions',{request_id:id,decision,reason});
     $('modal').close();
     notify(decision==='approve'?'Đã duyệt. Oracle Scheduler sẽ xử lý giảm nợ.':'Đã từ chối hồ sơ.');
     await refresh();
@@ -473,6 +566,11 @@ function render(){
   if(page==='sale'&&$('sale-form'))bindSale();
   if(page==='request'&&$('request-form'))bindRequest();
   if(page==='audit')bindAudit();
+  if(page==='debt'){
+    drawDebts();
+    ['debt-staff','debt-status'].forEach(id=>{if($(id))$(id).onchange=drawDebts;});
+    $('debt-code').oninput=drawDebts;
+  }
   if(page==='stock'){
     drawStock();$('stock-query').oninput=drawStock;
     if($('stock-owner'))$('stock-owner').onchange=drawStock;
@@ -497,9 +595,12 @@ document.addEventListener('click',async event=>{
     if(receipt)await showReceipt(+receipt);
     if(serial){
       const [owner,product]=serial.split('/');
-      const rows=await api('serials?owner='+owner+'&product='+product);
-      modal('Serial · '+itemName(product),table(['Serial','Trạng thái'],rows.map(s=>[
-        esc(s.serial_no),s.status===1?badge('Còn hàng','ok'):badge('Đã bán')])));
+      await showSerials(owner,product);
+    }
+    if(b.dataset.copy!==undefined){
+      await copyText(copyStore[+b.dataset.copy]);
+      const old=b.textContent;b.textContent='Đã sao chép ✓';
+      setTimeout(()=>{if(b.isConnected)b.textContent=old;},1500);
     }
   }catch(error){notify(error.message);}
 });
